@@ -1,14 +1,9 @@
-const CACHE_NAME = 'simtu-ma-assaadah-v2';
-const CORE_ASSETS = [
-  './',
-  './index.html',
-  './manifest.json',
-  './pwa_bridge.js'
-];
+const CACHE_NAME = 'simtu-assaadah-v3';
+const ASSETS = ['./', './index.html', './manifest.json', './pwa_bridge.js'];
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(CORE_ASSETS))
+    caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).catch(() => {})
   );
   self.skipWaiting();
 });
@@ -25,7 +20,6 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
-
   const url = new URL(req.url);
   if (url.hostname.includes('script.google.com')) return;
 
@@ -33,27 +27,16 @@ self.addEventListener('fetch', event => {
     event.respondWith(
       fetch(req)
         .then(res => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put('./index.html', copy));
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(c => c.put('./index.html', clone)).catch(() => {});
           return res;
         })
-        .catch(() =>
-          caches.match('./index.html').then(cached => cached || caches.match('./'))
-        )
+        .catch(() => caches.match('./index.html').then(r => r || caches.match('./')))
     );
     return;
   }
 
   event.respondWith(
-    caches.match(req).then(cached => {
-      if (cached) return cached;
-      return fetch(req).then(res => {
-        if (res && res.status === 200 && url.origin === self.location.origin) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put(req, copy));
-        }
-        return res;
-      });
-    })
+    caches.match(req).then(cached => cached || fetch(req).catch(() => cached))
   );
 });
