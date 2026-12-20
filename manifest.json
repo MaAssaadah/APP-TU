@@ -5,20 +5,13 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f4f6f5",
+  "background_color": "#f1f5f3",
   "theme_color": "#0f5132",
-  "orientation": "any",
   "icons": [
     {
-      "src": "./icon-192.png",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%230f5132'/%3E%3Crect x='14' y='14' width='164' height='164' rx='26' fill='none' stroke='%23d4af37' stroke-width='6'/%3E%3Ctext x='96' y='112' font-size='54' font-family='Arial,sans-serif' font-weight='700' fill='%23ffffff' text-anchor='middle'%3ETU%3C/text%3E%3C/svg%3E",
       "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "./icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
+      "type": "image/svg+xml",
       "purpose": "any maskable"
     }
   ]
