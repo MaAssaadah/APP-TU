@@ -1,74 +1,189 @@
-/**
- * PWA Bridge untuk SIM TU & Bendahara
- * Ganti GAS_API_URL dengan link Web App Google Apps Script Anda yang berakhiran /exec
- */
-const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzDQ78FCOjS3-AK5kR6JvmISXOAY_sNFfu4Q0o6KP2CiyDtjZxqfEeh8Pv-bAE5KTcZqQ/exec';
-const GAS_API_KEY = 'GANTI_DENGAN_KUNCI_RAHASIA_ANDA';
-const CACHE_DB_KEY = 'simtu_pwa_cached_db';
-const QUEUE_KEY = 'simtu_pwa_offline_queue';
+(function () {
+  const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzDQ78FCOjS3-AK5kR6JvmISXOAY_sNFfu4Q0o6KP2CiyDtjZxqfEeh8Pv-bAE5KTcZqQ/exec';
+  const GAS_API_KEY = 'GANTI_DENGAN_KUNCI_RAHASIA_ANDA';
 
-// Panggil API Google Apps Script via fetch
-async function callGasApi(action, args = []) {
-  const res = await fetch(GAS_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // hindari preflight CORS di GAS
-    body: JSON.stringify({ apiKey: GAS_API_KEY, action, args })
-  });
-  return await res.json();
-}
+  const CACHE_DATA_KEY = 'simtu_cache_data_v1';
+  const QUEUE_KEY = 'simtu_sync_queue_v1';
 
-// Simpan & baca cache lokal untuk mode offline
-function saveLocalCache(data) {
-  try { localStorage.setItem(CACHE_DB_KEY, JSON.stringify(data)); } catch (e) {}
-}
-function loadLocalCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE_DB_KEY) || 'null'); } catch (e) { return null; }
-}
+  const MUTATING_ACTIONS = new Set([
+    'saveSettings',
+    'tambahTransaksi',
+    'editTransaksi',
+    'hapusTransaksi',
+    'tambahSurat',
+    'simpanSiswa',
+    'importSiswaCsv',
+    'naikKelasMassal',
+    'simpanUser'
+  ]);
 
-// Antrean transaksi/surat saat offline
-function addToOfflineQueue(action, args) {
-  try {
-    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-    q.push({ action, args, time: new Date().toISOString() });
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
-  } catch (e) {}
-}
-
-// Sinkronisasi otomatis saat kembali online
-async function syncOfflineQueue() {
-  if (!navigator.onLine) return;
-  let q = [];
-  try { q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch (e) {}
-  if (!q.length) return;
-
-  const remaining = [];
-  for (const item of q) {
+  function readQueue() {
     try {
-      const res = await callGasApi(item.action, item.args);
-      if (!res || !res.success) remaining.push(item);
-    } catch (e) {
-      remaining.push(item);
+      return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    } catch (_) {
+      return [];
     }
   }
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
-  if (remaining.length === 0 && typeof showToast === 'function') {
-    showToast('Semua data offline berhasil disinkronkan ke Google Sheets!', 'success');
-    if (typeof refreshData === 'function') refreshData();
+
+  function writeQueue(list) {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(list));
   }
-}
 
-// Registrasi Service Worker PWA
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  function saveCachedAppData(data) {
+    try {
+      localStorage.setItem(CACHE_DATA_KEY, JSON.stringify({
+        savedAt: Date.now(),
+        data
+      }));
+    } catch (_) {}
+  }
+
+  function loadCachedAppData() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CACHE_DATA_KEY) || 'null');
+      return raw ? raw.data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function callApi(action, data) {
+    const res = await fetch(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        apiKey: GAS_API_KEY,
+        action,
+        data: data || {}
+      })
+    });
+    const json = await res.json();
+    if (!json.ok) {
+      throw new Error(json.error || 'Permintaan API gagal.');
+    }
+    if (action === 'getAppData' && json.data) {
+      saveCachedAppData(json.data);
+    }
+    return json.data;
+  }
+
+  async function flushQueue() {
+    if (!navigator.onLine) return { flushed: 0, remaining: readQueue().length };
+    const queue = readQueue();
+    if (!queue.length) return { flushed: 0, remaining: 0 };
+
+    const remaining = [];
+    let flushed = 0;
+
+    for (const item of queue) {
+      try {
+        await callApi(item.action, item.data);
+        flushed++;
+      } catch (_) {
+        remaining.push(item);
+      }
+    }
+
+    writeQueue(remaining);
+    if (flushed > 0) {
+      try {
+        await callApi('getAppData', {});
+      } catch (_) {}
+      window.dispatchEvent(new CustomEvent('simtu:synced', { detail: { flushed, remaining: remaining.length } }));
+    }
+    return { flushed, remaining: remaining.length };
+  }
+
+  function createRunner() {
+    let successCb = null;
+    let failureCb = null;
+
+    const proxy = new Proxy({}, {
+      get(_, action) {
+        return function (...args) {
+          const payloadMap = {
+            loginUser: () => ({ username: args[0], password: args[1] }),
+            getAppData: () => ({}),
+            saveSettings: () => ({ settings: args[0], actor: args[1] }),
+            tambahTransaksi: () => ({ trx: args[0], actor: args[1] }),
+            editTransaksi: () => ({ trx: args[0], actor: args[1] }),
+            hapusTransaksi: () => ({ id: args[0], petugas: args[1] }),
+            tambahSurat: () => ({ surat: args[0], actor: args[1] }),
+            simpanSiswa: () => ({ student: args[0], actor: args[1] }),
+            importSiswaCsv: () => ({ rows: args[0], actor: args[1] }),
+            naikKelasMassal: () => ({ actor: args[0] }),
+            simpanUser: () => ({ user: args[0], actor: args[1] })
+          };
+          const data = (payloadMap[action] || (() => args[0] || {}))();
+
+          const run = async () => {
+            try {
+              if (navigator.onLine) {
+                await flushQueue();
+                const out = await callApi(action, data);
+                if (successCb) successCb(out);
+                return;
+              }
+
+              if (action === 'getAppData') {
+                const cached = loadCachedAppData();
+                if (cached) {
+                  if (successCb) successCb(cached);
+                  return;
+                }
+                throw new Error('Mode offline: belum ada data cache tersimpan.');
+              }
+
+              if (MUTATING_ACTIONS.has(action)) {
+                const q = readQueue();
+                q.push({ action, data, queuedAt: Date.now() });
+                writeQueue(q);
+                if (successCb) successCb({ queuedOffline: true, queueCount: q.length });
+                return;
+              }
+
+              throw new Error('Perangkat sedang offline.');
+            } catch (err) {
+              if (failureCb) failureCb(err);
+            }
+          };
+
+          run();
+        };
+      }
+    });
+
+    proxy.withSuccessHandler = function (cb) {
+      successCb = cb;
+      return proxy;
+    };
+    proxy.withFailureHandler = function (cb) {
+      failureCb = cb;
+      return proxy;
+    };
+    return proxy;
+  }
+
+  window.google = window.google || {};
+  window.google.script = window.google.script || {};
+  Object.defineProperty(window.google.script, 'run', {
+    configurable: true,
+    get: createRunner
   });
-}
 
-// Dengarkan perubahan status internet
-window.addEventListener('online', () => {
-  if (typeof showToast === 'function') showToast('Koneksi kembali online! Menyinkronkan data...', 'info');
-  syncOfflineQueue();
-});
-window.addEventListener('offline', () => {
-  if (typeof showToast === 'function') showToast('Mode Offline aktif. Data tetap tersimpan di perangkat.', 'info');
-});
+  window.SIMTU_PWA = {
+    flushQueue,
+    getQueueCount: () => readQueue().length,
+    getCachedAppData: loadCachedAppData
+  };
+
+  window.addEventListener('online', () => {
+    flushQueue();
+  });
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+})();
